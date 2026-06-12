@@ -4,6 +4,15 @@
 
 This is a macOS screen saver based on the iconic rain of characters and symbols known from the movie The Matrix.
 
+> **Fork of [patrickschaper/matrixScreenSaver](https://github.com/patrickschaper/matrixScreenSaver)** by [Patrick Schaper](https://github.com/patrickschaper).
+> All original work and architecture belong to him — this fork adds personalisation and hidden easter egg features on top.
+> The original project in turn draws from [akinomyoga/cxxmatrix](https://github.com/akinomyoga/cxxmatrix).
+
+## What's new in this fork
+
+- **Name personalisation** — the installer asks for your name and uses it in the "Wake up…" intro sequence
+- **Hidden shape easter eggs** — every ~60 seconds, a glowing silhouette (rabbit 🐇, triangle 🔺, or phone booth) appears in the rain, fading in and out over 8 seconds
+
 ## Quick install
 
 1. Open the [latest release](https://github.com/patrickschaper/matrixScreenSaver/releases/latest) and download the versioned `.zip` file from the release assets.

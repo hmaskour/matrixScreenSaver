@@ -40,8 +40,22 @@ final class NativeMatrixRenderer {
         var foregroundLevel: Int = 0
         var backgroundLevel: Int = 0
         var bold = false
+        /// 0 = pure green, 1 = pure rose. Managed by applyRoseTint(); excluded from
+        /// Equatable so the dirty-row comparison in constructRenderContent is not
+        /// triggered by blend-value changes — the rose pass handles its own dirtying.
+        var tintBlend: Float = 0
+        /// 0 = normal, 1 = full shape highlight (brighter + warm tint). Managed by
+        /// applyEasterEgg(); excluded from Equatable for the same reason as tintBlend.
+        var shapeBoost: Float = 0
 
         static let blankScalar = UnicodeScalar(" ")
+
+        static func == (lhs: RenderCell, rhs: RenderCell) -> Bool {
+            lhs.scalar == rhs.scalar &&
+            lhs.foregroundLevel == rhs.foregroundLevel &&
+            lhs.backgroundLevel == rhs.backgroundLevel &&
+            lhs.bold == rhs.bold
+        }
 
         var hasForeground: Bool {
             scalar != Self.blankScalar && foregroundLevel > 0
@@ -186,8 +200,107 @@ final class NativeMatrixRenderer {
 
     private static let referenceFrameRate = 25.0
     private static let baseDecay = 100
+
+    // Rose tint cycle: every 60 s, ~25 % of columns shift to pale rose for 10 s
+    // with 2 s fade-in and 2 s fade-out on each side (6 s solid hold in between).
+    private static let roseCyclePeriod:    TimeInterval = 60.0
+    private static let roseActiveDuration: TimeInterval = 10.0
+    private static let roseFadeIn:         TimeInterval =  2.0
+    private static let roseFadeOut:        TimeInterval =  2.0
+    private static let roseColumnFraction: Double       =  0.25
+
+    // Easter egg shape cycle: every 60 s a shape silhouette glows in the rain center.
+    // Three shapes alternate — rabbit → triangle → phone booth — each for 8 s with
+    // 1 s fade-in and 1 s fade-out. First appearance at cycle 1 (t ≈ 60 s).
+    private static let eggCyclePeriod:    TimeInterval = 60.0
+    private static let eggActiveDuration: TimeInterval =  8.0
+    private static let eggFadeIn:         TimeInterval =  1.0
+    private static let eggFadeOut:        TimeInterval =  1.0
+    private static let eggLevelBoost:     Int          =  3   // palette steps to add inside shape
+
+    // MARK: - Easter egg shape pixel grids (20 cols × 24 rows, 1 = inside shape)
+    // Displayed centered on screen. Shapes cycle rabbit → triangle → phone booth.
+    private static let eggShapeRabbit: [[UInt8]] = [
+        [0,0,0,0,0,1,1,0,0,0,0,0,1,1,0,0,0,0,0,0],  //  0 — ears
+        [0,0,0,0,0,1,1,0,0,0,0,0,1,1,0,0,0,0,0,0],  //  1
+        [0,0,0,0,0,1,1,0,0,0,0,0,1,1,0,0,0,0,0,0],  //  2
+        [0,0,0,0,0,1,1,1,0,0,0,1,1,1,0,0,0,0,0,0],  //  3 — ears widen
+        [0,0,0,0,0,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0],  //  4 — ears merge into head
+        [0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0],  //  5
+        [0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0],  //  6 — head
+        [0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0],  //  7
+        [0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0],  //  8
+        [0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0],  //  9
+        [0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0],  // 10
+        [0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0],  // 11
+        [0,0,0,0,0,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0],  // 12 — neck
+        [0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0],  // 13 — body starts
+        [0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0],  // 14
+        [0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0],  // 15 — widest
+        [0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0],  // 16
+        [0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0],  // 17
+        [0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0],  // 18
+        [0,0,0,0,0,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0],  // 19
+        [0,0,0,0,0,1,1,0,0,0,0,0,1,1,0,0,0,0,0,0],  // 20 — feet
+        [0,0,0,0,0,1,1,0,0,0,0,0,1,1,0,0,0,0,0,0],  // 21
+        [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],  // 22
+        [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],  // 23
+    ]
+    private static let eggShapeTriangle: [[UInt8]] = [
+        [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],  //  0 — padding
+        [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],  //  1
+        [0,0,0,0,0,0,0,0,0,1,1,0,0,0,0,0,0,0,0,0],  //  2 — apex
+        [0,0,0,0,0,0,0,0,1,1,1,1,0,0,0,0,0,0,0,0],  //  3
+        [0,0,0,0,0,0,0,1,1,1,1,1,1,0,0,0,0,0,0,0],  //  4
+        [0,0,0,0,0,0,1,1,1,1,1,1,1,1,0,0,0,0,0,0],  //  5
+        [0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0],  //  6
+        [0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0],  //  7
+        [0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0],  //  8
+        [0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0],  //  9
+        [0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0],  // 10
+        [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],  // 11 — base
+        [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],  // 12 — padding
+        [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],  // 13
+        [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],  // 14
+        [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],  // 15
+        [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],  // 16
+        [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],  // 17
+        [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],  // 18
+        [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],  // 19
+        [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],  // 20
+        [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],  // 21
+        [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],  // 22
+        [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],  // 23
+    ]
+    private static let eggShapePhoneBooth: [[UInt8]] = [
+        [0,0,0,0,0,0,0,1,1,1,1,1,0,0,0,0,0,0,0,0],  //  0 — crown arch
+        [0,0,0,0,0,0,1,1,1,1,1,1,1,0,0,0,0,0,0,0],  //  1
+        [0,0,0,0,0,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0],  //  2 — crown
+        [0,0,0,0,0,1,1,0,0,0,0,0,1,1,0,0,0,0,0,0],  //  3 — upper windows (hollow sides)
+        [0,0,0,0,0,1,1,0,0,0,0,0,1,1,0,0,0,0,0,0],  //  4
+        [0,0,0,0,0,1,1,0,0,0,0,0,1,1,0,0,0,0,0,0],  //  5
+        [0,0,0,0,0,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0],  //  6 — transom bar
+        [0,0,0,0,0,1,1,0,0,0,0,0,1,1,0,0,0,0,0,0],  //  7 — lower windows
+        [0,0,0,0,0,1,1,0,0,0,0,0,1,1,0,0,0,0,0,0],  //  8
+        [0,0,0,0,0,1,1,0,0,0,0,0,1,1,0,0,0,0,0,0],  //  9
+        [0,0,0,0,0,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0],  // 10 — transom bar
+        [0,0,0,0,0,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0],  // 11 — door/body (solid)
+        [0,0,0,0,0,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0],  // 12
+        [0,0,0,0,0,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0],  // 13
+        [0,0,0,0,0,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0],  // 14
+        [0,0,0,0,0,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0],  // 15
+        [0,0,0,0,0,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0],  // 16
+        [0,0,0,0,0,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0],  // 17
+        [0,0,0,0,0,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0],  // 18
+        [0,0,0,0,0,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0],  // 19
+        [0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0],  // 20 — base step (wider)
+        [0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0],  // 21
+        [0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0],  // 22 — plinth
+        [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],  // 23
+    ]
+    private static let eggShapes: [[[UInt8]]] = [eggShapeRabbit, eggShapeTriangle, eggShapePhoneBooth]
     private static let defaultTwinkle = 0.2
-    private static let baseSpeedTable = [2, 2, 2, 2, 3, 3, 6, 6, 6, 7, 7, 8, 8, 8]
+    private static let baseSpeedTable = [3, 3, 3, 4, 5, 5, 9, 9, 9, 11, 11, 13, 13, 13]
     private static let baseErrorRateModulo = 20.0
     private static let numberIntroCursorBlinkPeriod: TimeInterval = 0.5   // matches NeoMessageScene
     private static let numberIntroCursorBlinkCount = 2                    // 4 half-periods × 0.5 s ≈ 2 s
@@ -293,7 +406,22 @@ final class NativeMatrixRenderer {
     private var numberIntroSchedule = NumberIntroSchedule()
     private var numberIntroBlackoutCount = 0
     private var numberIntroBlackedColumns = Set<Int>()
-    private var rainStartTime: TimeInterval = 0   // unused; kept for future use
+    private var rainStartTime: TimeInterval = 0   // origin for rose-tint cycle timing
+
+    // Rose tint state
+    private var roseRNG: Xorshift64 = Xorshift64(seed: 7)
+    private var roseActiveColumns: Set<Int> = []
+    private var roseCurrentCycleIndex: Int = -1
+    private var roseColumnsChosen: Bool = false
+    private var lastRoseBlend: Float = -1   // -1 forces first-frame stamp
+
+    // Easter egg shape state
+    private var eggCurrentCycleIndex: Int = -1
+    private var eggCurrentShapeIndex: Int = 0   // 0=rabbit, 1=triangle, 2=phoneBooth
+    private var lastEggBlend: Float = -1         // -1 forces first-frame stamp
+    private var eggCellMask: [Bool] = []         // length = rows × columns, true = inside shape
+    private var eggMaskColumns: Int = 0          // grid dimensions when mask was last built
+    private var eggMaskRows: Int = 0
 
     /// Returns the rendered cell content at the requested grid position.
     subscript(row: Int, column: Int) -> RenderCell {
@@ -374,6 +502,17 @@ final class NativeMatrixRenderer {
             layers[index].resize(columns: columns, rows: rows)
         }
 
+        // Force rose column re-selection for the new grid width.
+        roseActiveColumns = []
+        roseColumnsChosen = false
+        lastRoseBlend = -1
+
+        // Force egg mask rebuild for the new grid dimensions.
+        eggCellMask = []
+        eggMaskColumns = 0
+        eggMaskRows = 0
+        lastEggBlend = -1
+
         lastUpdateTime = Date.timeIntervalSinceReferenceDate
         pendingSimulationSteps = 0.0
         beginSceneSequence()
@@ -428,6 +567,8 @@ final class NativeMatrixRenderer {
         for _ in 0..<steps {
             stepFrame()
         }
+        applyRoseTint()
+        applyEasterEgg()
         return dirtyRowCount > 0
     }
 
@@ -804,6 +945,17 @@ final class NativeMatrixRenderer {
         }
         sceneSeed = UInt64(bitPattern: Int64(sceneStartTime)) ^ seedOffset
         rainRNG = Xorshift64(seed: sceneSeed &+ 3)
+        roseRNG = Xorshift64(seed: sceneSeed &+ 5)
+        roseActiveColumns = []
+        roseColumnsChosen = false
+        roseCurrentCycleIndex = -1
+        lastRoseBlend = -1
+        eggCurrentCycleIndex = -1
+        eggCurrentShapeIndex = 0
+        lastEggBlend = -1
+        eggCellMask = []
+        eggMaskColumns = 0
+        eggMaskRows = 0
 
         guard columns > 0, rows > 0 else {
             if configuration.neoMessageSceneEnabled {
@@ -836,6 +988,212 @@ final class NativeMatrixRenderer {
     private func resetLayers() {
         for index in layers.indices {
             layers[index].clear()
+        }
+    }
+
+    // MARK: - Rose tint
+
+    /// Called once per advance() tick. Computes the current blend value for the
+    /// 60-second rose cycle and stamps tintBlend on cells in the active columns,
+    /// marking those rows dirty so the view redraws them every frame of a fade.
+    /// Only active during rainForever; clears any residual tint in other scenes.
+    private func applyRoseTint() {
+        guard activeScene == .rainForever, rainStartTime > 0 else {
+            if lastRoseBlend != 0 {
+                // Clear residual tint when not in rain scene
+                for i in renderCells.indices where renderCells[i].tintBlend != 0 {
+                    renderCells[i].tintBlend = 0
+                    markRowDirty(i / columns)
+                }
+                lastRoseBlend = 0
+            }
+            return
+        }
+
+        let now = Date.timeIntervalSinceReferenceDate
+        let elapsed = now - rainStartTime
+        let cycleIndex = Int(elapsed / Self.roseCyclePeriod)
+        let cycleTime  = elapsed - Double(cycleIndex) * Self.roseCyclePeriod
+
+        // On a new cycle, reset so fresh columns are chosen when active window opens.
+        if cycleIndex != roseCurrentCycleIndex {
+            roseCurrentCycleIndex = cycleIndex
+            roseActiveColumns = []
+            roseColumnsChosen = false
+        }
+
+        // Cycle 0 is a warmup — let the rain settle before the first tint appears.
+        // This means the first rose window opens at t ≈ 60 s (cycle 1), matching
+        // the user-facing "every 60 seconds" description.
+        guard cycleIndex > 0 else {
+            if lastRoseBlend != 0 {
+                for i in renderCells.indices where renderCells[i].tintBlend != 0 {
+                    renderCells[i].tintBlend = 0
+                    markRowDirty(i / columns)
+                }
+                lastRoseBlend = 0
+            }
+            return
+        }
+
+        // Compute smooth 0→1→0 blend for this moment within the cycle.
+        let blend: Float
+        if cycleTime >= Self.roseActiveDuration {
+            blend = 0
+        } else if cycleTime < Self.roseFadeIn {
+            blend = Float(cycleTime / Self.roseFadeIn)
+        } else if cycleTime < Self.roseActiveDuration - Self.roseFadeOut {
+            blend = 1.0
+        } else {
+            blend = Float((Self.roseActiveDuration - cycleTime) / Self.roseFadeOut)
+        }
+
+        // Choose ~25 % of columns exactly once when the active window first opens.
+        if blend > 0 && !roseColumnsChosen {
+            roseColumnsChosen = true
+            let count = max(1, Int(Double(columns) * Self.roseColumnFraction))
+            var pool = Array(0..<columns)
+            // Fisher-Yates using the dedicated roseRNG (does not perturb rainRNG).
+            for i in stride(from: pool.count - 1, through: 1, by: -1) {
+                let j = Int(roseRNG.next() % UInt64(i + 1))
+                pool.swapAt(i, j)
+            }
+            roseActiveColumns = Set(pool.prefix(count))
+        }
+
+        // Skip work when nothing has changed (e.g. during the idle 50 s gap).
+        guard blend != lastRoseBlend else { return }
+        lastRoseBlend = blend
+
+        // Stamp tintBlend on every cell; mark rows dirty when the value changed.
+        for row in 0..<rows {
+            var rowTouched = false
+            let rowOffset = row * columns
+            for col in 0..<columns {
+                let idx = rowOffset + col
+                let newBlend: Float = roseActiveColumns.contains(col) ? blend : 0
+                if renderCells[idx].tintBlend != newBlend {
+                    renderCells[idx].tintBlend = newBlend
+                    rowTouched = true
+                }
+            }
+            if rowTouched { markRowDirty(row) }
+        }
+    }
+
+    // MARK: - Easter egg shapes
+
+    /// Rebuilds eggCellMask for the current grid dimensions and the given shape index.
+    /// Centers the shape pixel grid on screen; cells outside the grid stay false.
+    private func buildEggCellMask(shapeIndex: Int) {
+        let cellCount = columns * rows
+        if eggCellMask.count != cellCount {
+            eggCellMask = Array(repeating: false, count: cellCount)
+        } else if let base = eggCellMask.withUnsafeMutableBufferPointer({ $0.baseAddress }) {
+            base.update(repeating: false, count: cellCount)
+        }
+        eggMaskColumns = columns
+        eggMaskRows = rows
+
+        let grid = Self.eggShapes[shapeIndex % Self.eggShapes.count]
+        let shapeRowCount = grid.count
+        guard shapeRowCount > 0 else { return }
+        let shapeColCount = grid[0].count
+        guard shapeColCount > 0 else { return }
+
+        let startRow = max(0, (rows - shapeRowCount) / 2)
+        let startCol = max(0, (columns - shapeColCount) / 2)
+
+        for r in 0..<shapeRowCount {
+            let screenRow = startRow + r
+            guard screenRow < rows else { continue }
+            for c in 0..<shapeColCount {
+                let screenCol = startCol + c
+                guard screenCol < columns else { continue }
+                if grid[r][c] != 0 {
+                    eggCellMask[screenRow * columns + screenCol] = true
+                }
+            }
+        }
+    }
+
+    /// Called once per advance() tick. Handles the easter egg shape cycle: computes
+    /// the current blend value, rebuilds the cell mask on shape change, stamps
+    /// shapeBoost on masked cells, and marks those rows dirty.
+    /// Only active during rainForever; clears residual boost in other scenes.
+    private func applyEasterEgg() {
+        guard activeScene == .rainForever, rainStartTime > 0 else {
+            if lastEggBlend != 0 {
+                for i in renderCells.indices where renderCells[i].shapeBoost != 0 {
+                    renderCells[i].shapeBoost = 0
+                    markRowDirty(i / columns)
+                }
+                lastEggBlend = 0
+            }
+            return
+        }
+
+        let now = Date.timeIntervalSinceReferenceDate
+        let elapsed = now - rainStartTime
+        let cycleIndex = Int(elapsed / Self.eggCyclePeriod)
+        let cycleTime  = elapsed - Double(cycleIndex) * Self.eggCyclePeriod
+
+        // New cycle: rotate to the next shape.
+        if cycleIndex != eggCurrentCycleIndex {
+            eggCurrentCycleIndex = cycleIndex
+            if cycleIndex > 0 {
+                eggCurrentShapeIndex = (eggCurrentShapeIndex + 1) % Self.eggShapes.count
+            }
+        }
+
+        // Cycle 0 is a warmup — let rain establish before the first shape appears.
+        guard cycleIndex > 0 else {
+            if lastEggBlend != 0 {
+                for i in renderCells.indices where renderCells[i].shapeBoost != 0 {
+                    renderCells[i].shapeBoost = 0
+                    markRowDirty(i / columns)
+                }
+                lastEggBlend = 0
+            }
+            return
+        }
+
+        // Smooth 0→1→1→0 blend within the active window.
+        let blend: Float
+        if cycleTime >= Self.eggActiveDuration {
+            blend = 0
+        } else if cycleTime < Self.eggFadeIn {
+            blend = Float(cycleTime / Self.eggFadeIn)
+        } else if cycleTime < Self.eggActiveDuration - Self.eggFadeOut {
+            blend = 1.0
+        } else {
+            blend = Float((Self.eggActiveDuration - cycleTime) / Self.eggFadeOut)
+        }
+
+        // Rebuild mask if grid resized or blend just turned on from zero.
+        if blend > 0 && (eggMaskColumns != columns || eggMaskRows != rows || eggCellMask.isEmpty) {
+            buildEggCellMask(shapeIndex: eggCurrentShapeIndex)
+        }
+
+        // Skip work when nothing changed (the idle 52-s gap between shapes).
+        guard blend != lastEggBlend else { return }
+        lastEggBlend = blend
+
+        // Stamp shapeBoost on every cell; mark rows dirty when value changed.
+        let cellCount = columns * rows
+        guard eggCellMask.count == cellCount else { return }
+        for row in 0..<rows {
+            var rowTouched = false
+            let rowOffset = row * columns
+            for col in 0..<columns {
+                let idx = rowOffset + col
+                let newBoost: Float = eggCellMask[idx] ? blend : 0
+                if renderCells[idx].shapeBoost != newBoost {
+                    renderCells[idx].shapeBoost = newBoost
+                    rowTouched = true
+                }
+            }
+            if rowTouched { markRowDirty(row) }
         }
     }
 
@@ -946,16 +1304,22 @@ final class NativeMatrixRenderer {
                     continue
                 }
 
+                // Apply easter egg brightness boost for cells inside the active shape.
+                let eggBoost = lastEggBlend > 0 && eggCellMask.count == columns * rows && eggCellMask[index]
+                    ? Int((Float(Self.eggLevelBoost) * lastEggBlend).rounded())
+                    : 0
+                let boostedLevel = eggBoost > 0 ? min(levelCount - 1, level + eggBoost) : level
+
                 stagingRenderCells[index] = RenderCell(
                     scalar: sourceCell.scalar,
-                    foregroundLevel: level,
+                    foregroundLevel: boostedLevel,
                     backgroundLevel: 0,
                     bold: (sourceCell.flags & Self.disableBoldFlag) == 0 && sourceCell.stage > 0.5
                 )
                 renderableCount += 1
 
                 if diffuseEnabled {
-                    accumulateDiffuse(into: &diffuseLevels, row: row, column: column, level: level, levelCount: levelCount)
+                    accumulateDiffuse(into: &diffuseLevels, row: row, column: column, level: boostedLevel, levelCount: levelCount)
                 }
                 column += 1
             }
@@ -974,7 +1338,11 @@ final class NativeMatrixRenderer {
             var column = 0
             while column < columns {
                 let index = rowOffset + column
-                let nextCell = stagingRenderCells[index]
+                var nextCell = stagingRenderCells[index]
+                // Preserve tintBlend and shapeBoost — they are excluded from == and
+                // managed by their own passes (applyRoseTint / applyEasterEgg).
+                nextCell.tintBlend = renderCells[index].tintBlend
+                nextCell.shapeBoost = renderCells[index].shapeBoost
                 if renderCells[index] != nextCell {
                     renderCells[index] = nextCell
                     rowDirty = true
@@ -1056,7 +1424,7 @@ final class NativeMatrixRenderer {
         let upperBound = levelCount - 1
         var index = 0
         while index < diffuseLevels.count {
-            let diffuse = min(0.08 * diffuseLevels[index], 0.55)
+            let diffuse = min(0.14 * diffuseLevels[index], 0.65)
             let backgroundLevel = min(max(Int(floor(Double(upperBound) * diffuse)), 0), upperBound)
             if backgroundLevel > 0, !renderCells[index].hasForeground {
                 visibleCountByRow[index / columns] += 1
@@ -1165,7 +1533,7 @@ final class NativeMatrixRenderer {
     /// extra dark steps (≈32 and ≈63) are inserted directly after black to
     /// bridge that gap and provide a smoother fade trail at the dim end.
     private static func makePalette() -> [TerminalColor] {
-        let base = index2color(47)
+        let base = index2color(40)
 
         let offset = 35
         let modulo = 40
@@ -1211,8 +1579,8 @@ final class NativeMatrixRenderer {
         var result = indices.map(index2color)
         // Insert two darker steps between black (index 0) and the first xterm
         // dim green (≈95), dividing the gap into thirds for a gradual fade-in.
-        result.insert(TerminalColor(red: 0, green: 63, blue: 0), at: 1)
-        result.insert(TerminalColor(red: 0, green: 32, blue: 0), at: 1)
+        result.insert(TerminalColor(red: 0, green: 58, blue: 0), at: 1)
+        result.insert(TerminalColor(red: 0, green: 28, blue: 0), at: 1)
         return result
     }
 }

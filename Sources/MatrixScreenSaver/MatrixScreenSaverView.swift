@@ -52,6 +52,10 @@ final class MatrixScreenSaverView: ScreenSaverView {
     private var colorCache: [TerminalColor: NSColor] = [:]
     private var nativeRegularGlyphsByLevel: [[UnicodeScalar: CGImage]] = []
     private var nativeBoldGlyphsByLevel: [[UnicodeScalar: CGImage]] = []
+    private var nativeRoseRegularGlyphsByLevel: [[UnicodeScalar: CGImage]] = []
+    private var nativeRoseBoldGlyphsByLevel: [[UnicodeScalar: CGImage]] = []
+    private var nativeWarmRegularGlyphsByLevel: [[UnicodeScalar: CGImage]] = []
+    private var nativeWarmBoldGlyphsByLevel:    [[UnicodeScalar: CGImage]] = []
     private var nativeDiffuseColorsByLevel: [CGColor] = []
     private var nativeFrameBuffer: UnsafeMutableRawPointer?
     private var nativeFrameContext: CGContext?
@@ -427,6 +431,8 @@ final class MatrixScreenSaverView: ScreenSaverView {
         terminalSize = nil
         nativeRegularGlyphsByLevel.removeAll(keepingCapacity: false)
         nativeBoldGlyphsByLevel.removeAll(keepingCapacity: false)
+        nativeRoseRegularGlyphsByLevel.removeAll(keepingCapacity: false)
+        nativeRoseBoldGlyphsByLevel.removeAll(keepingCapacity: false)
         nativeDiffuseColorsByLevel.removeAll(keepingCapacity: false)
         colorCache.removeAll(keepingCapacity: false)
         optionsSheetController = nil
@@ -655,7 +661,25 @@ final class MatrixScreenSaverView: ScreenSaverView {
                     column += 1
                     continue
                 }
-                frameContext.draw(glyph, in: cellRect)
+                if cell.tintBlend > 0, let roseGlyph = nativeRoseGlyphImage(for: cell) {
+                    // Draw green glyph at full opacity, then overlay the rose glyph
+                    // at tintBlend opacity. At tintBlend=1 the rose fully replaces green.
+                    frameContext.draw(glyph, in: cellRect)
+                    frameContext.saveGState()
+                    frameContext.setAlpha(CGFloat(cell.tintBlend))
+                    frameContext.draw(roseGlyph, in: cellRect)
+                    frameContext.restoreGState()
+                } else if cell.shapeBoost > 0, let warmGlyph = nativeWarmGlyphImage(for: cell) {
+                    // Draw green glyph at full opacity, then overlay the warm (amber-green)
+                    // glyph at 40 % × shapeBoost to give a subtle warmer hue inside shape.
+                    frameContext.draw(glyph, in: cellRect)
+                    frameContext.saveGState()
+                    frameContext.setAlpha(CGFloat(cell.shapeBoost) * 0.4)
+                    frameContext.draw(warmGlyph, in: cellRect)
+                    frameContext.restoreGState()
+                } else {
+                    frameContext.draw(glyph, in: cellRect)
+                }
                 column += 1
             }
             row += 1
@@ -685,6 +709,53 @@ final class MatrixScreenSaverView: ScreenSaverView {
         let palette = nativeRenderer.levelColors
         nativeRegularGlyphsByLevel = makeNativeGlyphCaches(palette: palette, font: regularFont)
         nativeBoldGlyphsByLevel = makeNativeGlyphCaches(palette: palette, font: boldFont)
+        let rose = buildRosePalette(from: palette)
+        nativeRoseRegularGlyphsByLevel = makeNativeGlyphCaches(palette: rose, font: regularFont)
+        nativeRoseBoldGlyphsByLevel    = makeNativeGlyphCaches(palette: rose, font: boldFont)
+        let warm = buildWarmPalette(from: palette)
+        nativeWarmRegularGlyphsByLevel = makeNativeGlyphCaches(palette: warm, font: regularFont)
+        nativeWarmBoldGlyphsByLevel    = makeNativeGlyphCaches(palette: warm, font: boldFont)
+    }
+
+    /// Maps each green palette entry to a rose-hued entry at the same ITU-R
+    /// BT.601 luminance, so brightness hierarchy is preserved across all levels.
+    private func buildRosePalette(from green: [TerminalColor]) -> [TerminalColor] {
+        let maxLuma = green.map { terminalLuma($0) }.max().map { Double($0) } ?? 1
+        return green.map { entry in
+            let t = maxLuma > 0 ? Double(terminalLuma(entry)) / maxLuma : 0
+            return TerminalColor(
+                red:   UInt8(min(255, (255.0 * t).rounded())),
+                green: UInt8(min(255, (180.0 * t).rounded())),
+                blue:  UInt8(min(255, (190.0 * t).rounded()))
+            )
+        }
+    }
+
+    /// Maps each green palette entry to a warm amber-green at the same ITU-R BT.601
+    /// luminance. Brighter levels lean toward yellow-white; dimmer ones stay deep.
+    private func buildWarmPalette(from green: [TerminalColor]) -> [TerminalColor] {
+        let maxLuma = green.map { terminalLuma($0) }.max().map { Double($0) } ?? 1
+        return green.map { entry in
+            let t = maxLuma > 0 ? Double(terminalLuma(entry)) / maxLuma : 0
+            return TerminalColor(
+                red:   UInt8(min(255, (160.0 * t).rounded())),
+                green: UInt8(min(255, (255.0 * t).rounded())),
+                blue:  UInt8(min(255, ( 30.0 * t).rounded()))
+            )
+        }
+    }
+
+    /// Returns the cached warm-tinted glyph image for a shape-boosted cell.
+    private func nativeWarmGlyphImage(for cell: NativeMatrixRenderer.RenderCell) -> CGImage? {
+        let caches = cell.bold ? nativeWarmBoldGlyphsByLevel : nativeWarmRegularGlyphsByLevel
+        guard !caches.isEmpty else { return nil }
+        let level = min(max(cell.foregroundLevel, 0), caches.count - 1)
+        return caches[level][cell.scalar]
+    }
+
+    /// ITU-R BT.601 perceived luminance (integer, 0-255 scale).
+    private func terminalLuma(_ c: TerminalColor) -> Int {
+        (299 * Int(c.red) + 587 * Int(c.green) + 114 * Int(c.blue)) / 1000
     }
 
     /// Rebuilds the diffuse background fill palette used by the renderer.
@@ -693,7 +764,7 @@ final class MatrixScreenSaverView: ScreenSaverView {
         let denominator = max(CGFloat(palette.count - 1), 1)
         nativeDiffuseColorsByLevel = palette.enumerated().map { index, terminalColor in
             let intensity = CGFloat(index) / denominator
-            let alpha = 0.06 + (intensity * 0.21)
+            let alpha = 0.09 + (intensity * 0.30)
             return color(for: terminalColor).withAlphaComponent(alpha).cgColor
         }
     }
@@ -769,6 +840,14 @@ final class MatrixScreenSaverView: ScreenSaverView {
             return nil
         }
 
+        let level = min(max(cell.foregroundLevel, 0), caches.count - 1)
+        return caches[level][cell.scalar]
+    }
+
+    /// Returns the cached rose-colored glyph image for a tinted cell.
+    private func nativeRoseGlyphImage(for cell: NativeMatrixRenderer.RenderCell) -> CGImage? {
+        let caches = cell.bold ? nativeRoseBoldGlyphsByLevel : nativeRoseRegularGlyphsByLevel
+        guard !caches.isEmpty else { return nil }
         let level = min(max(cell.foregroundLevel, 0), caches.count - 1)
         return caches[level][cell.scalar]
     }

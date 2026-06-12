@@ -77,4 +77,34 @@ terminate_matching_processes "legacyScreenSaver"
 terminate_matching_processes "legacyScreenSaver-x86_64"
 
 echo "Installed $INSTALL_BUNDLE"
+
+# ── Name prompt ──────────────────────────────────────────────────────────────
+# Show a native macOS dialog asking for the user's name.
+# The name is saved to ScreenSaverDefaults (ByHost domain) so the screensaver
+# can read it at runtime and personalise the intro sequence.
+# Clicking Cancel or leaving the field blank skips personalisation entirely.
+BUNDLE_ID="dev.patsch.MatrixScreenSaver"
+
+ENTERED_NAME="$(osascript 2>/dev/null <<'APPLESCRIPT'
+try
+  text returned of (display dialog "What's your name?" ¬
+    default answer "Neo" ¬
+    with title "Matrix Screen Saver" ¬
+    buttons {"Skip", "OK"} ¬
+    default button "OK" ¬
+    cancel button "Skip")
+on error
+  ""
+end try
+APPLESCRIPT
+)"
+
+if [[ -n "$ENTERED_NAME" && "$ENTERED_NAME" != "Neo" ]]; then
+  defaults -currentHost write "$BUNDLE_ID" UserName "$ENTERED_NAME"
+  echo "Name saved: $ENTERED_NAME — intro will read \"Wake up, $ENTERED_NAME...\""
+else
+  echo "Name skipped — intro will use default (Neo)."
+fi
+# ─────────────────────────────────────────────────────────────────────────────
+
 echo "Relaunch with: open -a ScreenSaverEngine"

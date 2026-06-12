@@ -6,6 +6,7 @@ struct MatrixScreenSaverOptions: Equatable {
         static let neoMessageSceneEnabled = "NeoMessageSceneEnabled"
         static let neoMessageSpeedFactor = "NeoMessageSpeedFactor"
         static let neoMessageLines = "NeoMessageLines"
+        static let userName = "UserName"
         static let numberSceneEnabled = "NumberSceneEnabled"
         static let twinkleEnabled = "TwinkleEnabled"
         static let diffuseEnabled = "DiffuseEnabled"
@@ -22,12 +23,13 @@ struct MatrixScreenSaverOptions: Equatable {
     static let defaultNeoMessageSceneEnabled = true
     static let defaultNeoMessageSpeedFactor = 1.0
     static let defaultNeoMessageLines = NeoMessageScene.defaultLines
+    static let defaultUserName = "Neo"
     static let defaultNumberSceneEnabled = true
     static let defaultTwinkleEnabled = true
     static let defaultDiffuseEnabled = true
     static let defaultCharacterWidth = 16
     static let defaultCharacterHeight = 30
-    static let defaultRainDensity = 1.0
+    static let defaultRainDensity = 0.5
     static let defaultFrameRate = 25.0
     static let defaultErrorRate = 1.0
     static let defaultCharacters = ""
@@ -66,6 +68,7 @@ struct MatrixScreenSaverOptions: Equatable {
     var neoMessageSceneEnabled = defaultNeoMessageSceneEnabled
     var neoMessageSpeedFactor = defaultNeoMessageSpeedFactor
     var neoMessageLines = defaultNeoMessageLines
+    var userName = defaultUserName
     var numberSceneEnabled = defaultNumberSceneEnabled
     var twinkleEnabled = defaultTwinkleEnabled
     var diffuseEnabled = defaultDiffuseEnabled
@@ -109,6 +112,7 @@ struct MatrixScreenSaverOptions: Equatable {
             neoMessageSceneEnabled: neoMessageSceneEnabled,
             neoMessageSpeedFactor: max(neoMessageSpeedFactor, Self.minimumNeoMessageSpeedFactor),
             neoMessageLines: sanitizedLines,
+            userName: userName,
             numberSceneEnabled: numberSceneEnabled,
             twinkleEnabled: twinkleEnabled,
             diffuseEnabled: diffuseEnabled,
@@ -142,6 +146,7 @@ struct MatrixScreenSaverOptions: Equatable {
             Keys.neoMessageSceneEnabled: defaultNeoMessageSceneEnabled,
             Keys.neoMessageSpeedFactor: defaultNeoMessageSpeedFactor,
             Keys.neoMessageLines: defaultNeoMessageLines,
+            Keys.userName: defaultUserName,
             Keys.numberSceneEnabled: defaultNumberSceneEnabled,
             Keys.twinkleEnabled: defaultTwinkleEnabled,
             Keys.diffuseEnabled: defaultDiffuseEnabled,
@@ -158,10 +163,26 @@ struct MatrixScreenSaverOptions: Equatable {
 
     /// Loads the persisted options from the screen saver defaults store.
     static func load(from defaults: ScreenSaverDefaults) -> MatrixScreenSaverOptions {
-        MatrixScreenSaverOptions(
+        // If a UserName has been saved (e.g. by install-saver.sh), substitute it into
+        // the first intro line so every install is personalised without touching source.
+        let storedName = defaults.string(forKey: Keys.userName) ?? defaultUserName
+        let storedLines = (defaults.array(forKey: Keys.neoMessageLines) as? [String]) ?? defaultNeoMessageLines
+        // Only auto-personalise when the lines array still contains the default first line
+        // ("Wake up, Neo..."). If the user has customised lines via the Options panel,
+        // leave them untouched.
+        let personalizedLines: [String] = {
+            if storedLines == defaultNeoMessageLines && storedName != defaultUserName {
+                var lines = storedLines
+                lines[0] = lines[0].replacingOccurrences(of: defaultUserName, with: storedName)
+                return lines
+            }
+            return storedLines
+        }()
+        return MatrixScreenSaverOptions(
             neoMessageSceneEnabled: defaults.bool(forKey: Keys.neoMessageSceneEnabled),
             neoMessageSpeedFactor: defaults.double(forKey: Keys.neoMessageSpeedFactor),
-            neoMessageLines: (defaults.array(forKey: Keys.neoMessageLines) as? [String]) ?? defaultNeoMessageLines,
+            neoMessageLines: personalizedLines,
+            userName: storedName,
             numberSceneEnabled: defaults.bool(forKey: Keys.numberSceneEnabled),
             twinkleEnabled: defaults.bool(forKey: Keys.twinkleEnabled),
             diffuseEnabled: defaults.bool(forKey: Keys.diffuseEnabled),
@@ -182,6 +203,7 @@ struct MatrixScreenSaverOptions: Equatable {
         defaults.set(options.neoMessageSceneEnabled, forKey: Keys.neoMessageSceneEnabled)
         defaults.set(options.neoMessageSpeedFactor, forKey: Keys.neoMessageSpeedFactor)
         defaults.set(options.neoMessageLines, forKey: Keys.neoMessageLines)
+        defaults.set(options.userName, forKey: Keys.userName)
         defaults.set(options.numberSceneEnabled, forKey: Keys.numberSceneEnabled)
         defaults.set(options.twinkleEnabled, forKey: Keys.twinkleEnabled)
         defaults.set(options.diffuseEnabled, forKey: Keys.diffuseEnabled)
